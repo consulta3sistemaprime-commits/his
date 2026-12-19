@@ -32,7 +32,7 @@ button.p{background:var(--ac);color:#fff;border-color:var(--ac)}
 .legenda .rot{display:flex;justify-content:space-between}
 .legenda i{display:inline-block;width:12px;height:3px;margin-right:4px;vertical-align:middle;background:#6e7781}
 .legenda i.tr{background:none;border-top:2px dashed #6e7781;height:0}
-.seta span{display:block;width:16px;height:16px;line-height:16px;text-align:center;font-size:13px;color:#111;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 4px #fff}
+.seta span{display:block;width:24px;height:24px;line-height:24px;text-align:center;font-size:20px;cursor:pointer;color:#111;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 4px #fff}
 .tw{overflow-x:auto;padding:10px 14px}
 table{border-collapse:collapse;width:100%;min-width:640px}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:top}
@@ -118,6 +118,19 @@ const svUrl = (lat, lng) =>
   "https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=" + lat + "," + lng;
 const linkSV = (lat, lng) =>
   '<a target="_blank" rel="noopener" href="' + svUrl(lat, lng) + '">Abrir Street View</a>';
+
+const cardinal = g =>
+  ["Norte", "Nordeste", "Leste", "Sudeste", "Sul", "Sudoeste", "Oeste", "Noroeste"][Math.round(g / 45) % 8];
+
+// Dados de uma posição para os balões (com o link do Street View)
+function htmlPonto(r, graus) {
+  return "<b>" + fmt.format(new Date(r.t)) + "</b><br>" +
+    r.vel + " km/h · " + esc(r.ign) +
+    (graus === undefined ? "" : " · sentido " + cardinal(graus)) +
+    "<br>" + esc(r.dist) +
+    (r.end && r.end !== "Não informado" ? "<br>" + esc(r.end) : "") +
+    "<br>" + linkSV(r.lat, r.lng);
+}
 
 function periodo(horas) {
   const fim = new Date();
@@ -326,7 +339,7 @@ function desenharTrajeto(l, colorir) {
 function desenharSetas(l) {
   let total = 0;
   for (let i = 1; i < l.length; i++) total += distM(l[i - 1], l[i]);
-  const espaco = Math.max(250, total / 120);   // no máximo ~120 setas
+  const espaco = Math.max(300, total / 90);    // no máximo ~90 setas
   let acumulado = 0;
   for (let i = 1; i < l.length; i++) {
     const d = distM(l[i - 1], l[i]);
@@ -335,11 +348,12 @@ function desenharSetas(l) {
     if (acumulado < espaco) continue;
     acumulado = 0;
     const a = l[i - 1], b = l[i];
+    const graus = rumo(a, b);
     L.marker([(a.lat + b.lat) / 2, (a.lng + b.lng) / 2], {
-      icon: L.divIcon({className: "seta", iconSize: [16, 16], iconAnchor: [8, 8],
-        html: '<span style="transform:rotate(' + rumo(a, b).toFixed(0) + 'deg)">&#9650;</span>'}),
-      interactive: false, keyboard: false
-    }).addTo(camada);
+      icon: L.divIcon({className: "seta", iconSize: [24, 24], iconAnchor: [12, 12],
+        html: '<span style="transform:rotate(' + graus.toFixed(0) + 'deg)">&#9650;</span>'}),
+      keyboard: false
+    }).bindPopup(htmlPonto(b, graus)).addTo(camada);
   }
 }
 
@@ -367,8 +381,7 @@ function desenharMapa(l) {
   if (l.length <= 600) {
     l.forEach(r => L.circleMarker([r.lat, r.lng], {radius: 3, color: "#fff", weight: 1, fillOpacity: 1,
       fillColor: colorir ? corVel(r.vel) : "#1a73e8", bubblingMouseEvents: false})
-      .bindPopup(fmt.format(new Date(r.t)) + "<br>" + r.vel + " km/h · " + esc(r.ign) + "<br>" + esc(r.dist) +
-        "<br>" + linkSV(r.lat, r.lng))
+      .bindPopup(htmlPonto(r))
       .addTo(camada));
   }
 
