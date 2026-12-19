@@ -27,7 +27,12 @@ button.p{background:var(--ac);color:#fff;border-color:var(--ac)}
 .pn{background:none;border:none}
 .pn div{width:26px;height:26px;line-height:22px;text-align:center;border-radius:50%;background:#bc4c00;color:#fff;font-weight:700;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5);box-sizing:border-box}
 .seta{background:none;border:none}
-.seta span{display:block;width:16px;height:16px;line-height:16px;text-align:center;font-size:13px;color:#0b57d0;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff}
+.legenda{background:var(--bg);color:var(--fg);padding:6px 8px;border-radius:6px;border:1px solid var(--bd);font-size:11px;line-height:1.3}
+.legenda .barra{height:8px;width:140px;border-radius:4px;margin:3px 0;background:linear-gradient(to right,hsl(120,85%,42%),hsl(60,85%,42%),hsl(0,85%,42%))}
+.legenda .rot{display:flex;justify-content:space-between}
+.legenda i{display:inline-block;width:12px;height:3px;margin-right:4px;vertical-align:middle;background:#6e7781}
+.legenda i.tr{background:none;border-top:2px dashed #6e7781;height:0}
+.seta span{display:block;width:16px;height:16px;line-height:16px;text-align:center;font-size:13px;color:#111;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 4px #fff}
 .tw{overflow-x:auto;padding:10px 14px}
 table{border-collapse:collapse;width:100%;min-width:640px}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:top}
@@ -55,6 +60,7 @@ a{color:var(--ac)}
     <select id="ign"><option value="todas">Todas</option><option value="Ligada">Ligada</option><option value="Desligada">Desligada</option></select>
   </label>
   <label class="c"><input type="checkbox" id="mov"> Só em movimento</label>
+  <label class="c"><input type="checkbox" id="cor" checked> Colorir trajeto por velocidade</label>
 </div>
 
 <div id="resumo"></div>
@@ -232,11 +238,31 @@ function duracao(ms) {
   const m = Math.round(ms / 60000), h = Math.floor(m / 60);
   return h ? h + " h " + String(m % 60).padStart(2, "0") + " min" : m + " min";
 }
+
+const VEL_MAX_ESCALA = 100;   // km/h em que a cor chega ao vermelho
+const LACUNA_MIN = 10;        // intervalo sem posição maior que isso vira linha tracejada
+const PASSOS_COR = 12;        // quantidade de faixas de cor (trechos vizinhos iguais são unidos)
+
+// Faixa de cor do trecho entre dois pontos: "p" parado, "lac" lacuna, ou 1..PASSOS_COR
+function chaveSegmento(a, b) {
+  if (b.t - a.t > LACUNA_MIN * 60000) return "lac";
+  const v = (a.vel + b.vel) / 2;
+  if (v <= VEL_PARADO) return "p";
+  return Math.max(1, Math.round(Math.min(v / VEL_MAX_ESCALA, 1) * PASSOS_COR));
+}
+function corChave(k) {
+  if (k === "p" || k === "lac") return "#6e7781";
+  return "hsl(" + Math.round(120 * (1 - k / PASSOS_COR)) + ",85%,42%)";
+}
+function corVel(v) {
+  return v <= VEL_PARADO ? "#6e7781"
+    : "hsl(" + Math.round(120 * (1 - Math.min(v / VEL_MAX_ESCALA, 1))) + ",85%,42%)";
+}
 // ==== fim helpers ====
 
 const fmtMin = new Intl.DateTimeFormat("pt-BR", {timeZone: "America/Fortaleza", day: "2-digit",
   month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"});
-let marcadoresParada = [];
+let marcadoresParada = [], legenda = null;
 
 function criarMapa() {
   const google = lyrs => L.tileLayer(
@@ -258,8 +284,43 @@ function criarMapa() {
   L.control.layers(bases).addTo(mapa);
   mapa.on("baselayerchange", e => { try { localStorage.setItem("mapaBase", e.name); } catch (err) {} });
   camada = L.layerGroup().addTo(mapa);
+  legenda = L.control({position: "bottomleft"});
+  legenda.onAdd = () => {
+    const d = L.DomUtil.create("div", "legenda");
+    d.innerHTML = "<b>Velocidade</b>" + '<div class="barra"></div>' +
+      '<div class="rot"><span>' + VEL_PARADO + "</span><span>" + (VEL_MAX_ESCALA / 2) + "</span><span>" +
+      VEL_MAX_ESCALA + "+ km/h</span></div>" +
+      '<div><i></i>parado &nbsp; <i class="tr"></i>sem sinal</div>';
+    return d;
+  };
+  legenda.addTo(mapa);
   mapa.on("click", e => L.popup().setLatLng(e.latlng)
     .setContent(linkSV(e.latlng.lat.toFixed(6), e.latlng.lng.toFixed(6))).openOn(mapa));
+}
+
+function desenharTrajeto(l, colorir) {
+  if (!colorir) {
+    L.polyline(l.map(r => [r.lat, r.lng]), {color: "#1a73e8", weight: 4, opacity: 0.85, interactive: false})
+      .addTo(camada);
+    return;
+  }
+  let grupo = null;
+  const fechar = () => {
+    if (!grupo) return;
+    const lac = grupo.chave === "lac";
+    L.polyline(grupo.pts, {color: corChave(grupo.chave), weight: lac ? 3 : 5, opacity: lac ? 0.8 : 0.9,
+      dashArray: lac ? "6 8" : null, interactive: false}).addTo(camada);
+    grupo = null;
+  };
+  for (let i = 1; i < l.length; i++) {
+    const chave = chaveSegmento(l[i - 1], l[i]);
+    if (!grupo || grupo.chave !== chave) {
+      fechar();
+      grupo = {chave, pts: [[l[i - 1].lat, l[i - 1].lng]]};
+    }
+    grupo.pts.push([l[i].lat, l[i].lng]);
+  }
+  fechar();
 }
 
 function desenharSetas(l) {
@@ -298,11 +359,14 @@ function desenharMapa(l) {
   if (!l.length) { $("paradas").innerHTML = ""; return; }
 
   const pts = l.map(r => [r.lat, r.lng]);
-  L.polyline(pts, {color: "#1a73e8", weight: 4, opacity: 0.85, bubblingMouseEvents: false}).addTo(camada);
+  const colorir = $("cor").checked;
+  legenda.getContainer().style.display = colorir ? "" : "none";
+  desenharTrajeto(l, colorir);
   desenharSetas(l);
 
   if (l.length <= 600) {
-    l.forEach(r => L.circleMarker([r.lat, r.lng], {radius: 2, color: "#1a73e8", weight: 1, bubblingMouseEvents: false})
+    l.forEach(r => L.circleMarker([r.lat, r.lng], {radius: 3, color: "#fff", weight: 1, fillOpacity: 1,
+      fillColor: colorir ? corVel(r.vel) : "#1a73e8", bubblingMouseEvents: false})
       .bindPopup(fmt.format(new Date(r.t)) + "<br>" + r.vel + " km/h · " + esc(r.ign) + "<br>" + esc(r.dist) +
         "<br>" + linkSV(r.lat, r.lng))
       .addTo(camada));
@@ -349,6 +413,7 @@ $("placa").textContent = PLACA;
 document.title = "Histórico " + PLACA;
 $("ign").addEventListener("change", desenhar);
 $("mov").addEventListener("change", desenhar);
+$("cor").addEventListener("change", desenhar);
 periodo(24);
 </script>
 </body>
