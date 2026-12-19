@@ -145,9 +145,10 @@ function desenhar() {
 }
 
 // ==== helpers ====
-const MIN_PARADA_MIN = 10;    // parada = pelo menos 10 minutos no mesmo lugar
-const RAIO_PARADA_M = 100;    // "mesmo lugar" = dentro de 100 m
-const VEL_PARADO = 3;         // km/h ou menos conta como parado
+const MIN_PARADA_MIN = 3;       // parada = pelo menos 3 minutos no mesmo lugar
+const RAIO_PARADA_M = 100;     // "mesmo lugar" = até 100 m do centro da parada
+const VEL_PARADO = 3;          // km/h ou menos conta como parado
+const MIN_FRACAO_PARADA = 0.7; // no mínimo 70% das posições da parada com o carro parado
 
 function distM(a, b) {
   const rad = x => x * Math.PI / 180;
@@ -164,22 +165,44 @@ function rumo(a, b) {
   return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
 }
 
+// Uma parada é uma sequência de posições que ficam a até RAIO_PARADA_M do centro
+// do local, começando com o carro parado. A velocidade NÃO encerra a parada:
+// só encerra quando o carro realmente sai do raio. Assim, uma noite inteira
+// parado não é cortada por oscilações do GPS que registram velocidade.
 function acharParadas(pts) {
   const paradas = [];
   let i = 0;
   while (i < pts.length) {
     if (pts[i].vel > VEL_PARADO) { i++; continue; }
-    let j = i;
-    while (j + 1 < pts.length && pts[j + 1].vel <= VEL_PARADO &&
-           distM(pts[i], pts[j + 1]) <= RAIO_PARADA_M) j++;
-    const prox = pts[j + 1];
-    const fim = prox && prox.t - pts[j].t <= 15 * 60000 ? prox.t : pts[j].t;
-    const dur = fim - pts[i].t;
-    if (dur >= MIN_PARADA_MIN * 60000) {
-      paradas.push({ ini: pts[i].t, dur, lat: pts[i].lat, lng: pts[i].lng,
+
+    let somaLat = pts[i].lat, somaLng = pts[i].lng, n = 1;     // centro = média das posições paradas
+    let centro = {lat: pts[i].lat, lng: pts[i].lng};
+    let ultimo = i, total = 1, parados = 1;
+    let k = i + 1;
+
+    while (k < pts.length) {
+      if (distM(centro, pts[k]) <= RAIO_PARADA_M) {
+        total++;
+        if (pts[k].vel <= VEL_PARADO) {
+          parados++; n++;
+          somaLat += pts[k].lat; somaLng += pts[k].lng;
+          centro = {lat: somaLat / n, lng: somaLng / n};
+        }
+        ultimo = k;
+        k++;
+      } else if (k + 1 < pts.length && distM(centro, pts[k + 1]) <= RAIO_PARADA_M) {
+        k++;                                // ponto isolado fora do raio e volta: falha do GPS
+      } else {
+        break;                              // saiu de verdade
+      }
+    }
+
+    const dur = pts[ultimo].t - pts[i].t;   // do 1º ao último ponto parado (estimativa conservadora)
+    if (dur >= MIN_PARADA_MIN * 60000 && parados / total >= MIN_FRACAO_PARADA) {
+      paradas.push({ ini: pts[i].t, dur, lat: centro.lat, lng: centro.lng,
         dist: pts[i].dist, end: pts[i].end });
     }
-    i = j + 1;
+    i = ultimo + 1;
   }
   return paradas;
 }
