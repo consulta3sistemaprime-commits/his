@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Histórico</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--bg:#fff;--fg:#1f2328;--mut:#656d76;--card:#f6f8fa;--bd:#d0d7de;--ac:#0969da}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#8b949e;--card:#161b22;--bd:#30363d;--ac:#58a6ff}}
+body{margin:0;font:14px system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{padding:12px 14px;border-bottom:1px solid var(--bd)}
+h1{margin:0;font-size:18px}
+.f{display:flex;flex-wrap:wrap;gap:8px;padding:12px 14px;background:var(--card);border-bottom:1px solid var(--bd);align-items:flex-end}
+label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:3px}
+label.c{flex-direction:row;align-items:center;gap:6px;color:var(--fg);padding-bottom:6px}
+input,select,button{font:inherit;padding:6px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)}
+input[type=checkbox]{padding:0}
+button{cursor:pointer}
+button.p{background:var(--ac);color:#fff;border-color:var(--ac)}
+#resumo{padding:10px 14px;color:var(--mut)}
+#mapa{height:320px;margin:0 14px;border:1px solid var(--bd);border-radius:8px}
+.tw{overflow-x:auto;padding:10px 14px}
+table{border-collapse:collapse;width:100%;min-width:640px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:top}
+th{background:var(--card);font-size:12px;color:var(--mut)}
+a{color:var(--ac)}
+.on{color:#1a7f37;font-weight:600}.off{color:#cf222e}
+</style>
+</head>
+<body>
+<header><h1>Histórico <span id="placa"></span></h1></header>
+
+<div class="f">
+  <label>De <input type="datetime-local" id="ini"></label>
+  <label>Até <input type="datetime-local" id="fim"></label>
+  <button type="button" onclick="periodo(6)">6 h</button>
+  <button type="button" onclick="periodo(24)">24 h</button>
+  <button type="button" onclick="periodo(72)">3 dias</button>
+  <button type="button" onclick="periodo(168)">7 dias</button>
+  <button type="button" class="p" id="buscar" onclick="buscar()">Buscar</button>
+</div>
+<div class="f">
+  <label>Ignição
+    <select id="ign"><option value="todas">Todas</option><option value="Ligada">Ligada</option><option value="Desligada">Desligada</option></select>
+  </label>
+  <label class="c"><input type="checkbox" id="mov"> Só em movimento</label>
+</div>
+
+<div id="resumo"></div>
+<div id="mapa"></div>
+<div class="tw">
+  <table>
+    <thead><tr><th>Data e hora</th><th>km/h</th><th>Ignição</th><th>Local</th><th>Endereço</th><th></th></tr></thead>
+    <tbody id="tb"></tbody>
+  </table>
+  <p id="nota" style="color:var(--mut)"></p>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+// Cole aqui a URL do app da Web (termina em /exec), entre as aspas:
+const API = "COLE_AQUI_A_URL_DO_APP_DA_WEB";
+
+const params = new URLSearchParams(location.search);
+const PLACA = (params.get("placa") || "").toUpperCase().replace(/[^A-Z0-9-]/g, "");
+const CHAVE = params.get("k") || "";
+let todos = [], mapa = null, camada = null;
+const $ = id => document.getElementById(id);
+const fmt = new Intl.DateTimeFormat("pt-BR", {timeZone: "America/Fortaleza", day: "2-digit",
+  month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"});
+const esc = t => String(t).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+function paraInput(d) {
+  const p = n => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
+    "T" + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+
+function periodo(horas) {
+  const fim = new Date();
+  $("fim").value = paraInput(fim);
+  $("ini").value = paraInput(new Date(fim - horas * 3600000));
+  buscar();
+}
+
+function buscar() {
+  if (!PLACA) { $("resumo").textContent = "Informe a placa no link (?placa=ABC1D23)."; return; }
+  const ini = new Date($("ini").value), fim = new Date($("fim").value);
+  if (isNaN(ini) || isNaN(fim) || ini >= fim) { $("resumo").textContent = "Período inválido."; return; }
+  $("resumo").textContent = "Carregando…";
+  $("buscar").disabled = true;
+  if (API.startsWith("COLE_AQUI")) { $("resumo").textContent = "Configure a URL do app da Web no index.html."; $("buscar").disabled = false; return; }
+  const url = API + "?placa=" + encodeURIComponent(PLACA) +
+    "&ini=" + encodeURIComponent(ini.toISOString()) +
+    "&fim=" + encodeURIComponent(fim.toISOString()) +
+    "&k=" + encodeURIComponent(CHAVE);
+  fetch(url)
+    .then(r => r.json())
+    .then(r => {
+      if (r.erro) throw new Error(r.erro);
+      todos = r.linhas;
+      $("buscar").disabled = false;
+      desenhar();
+    })
+    .catch(e => {
+      $("buscar").disabled = false;
+      $("resumo").textContent = "Erro: " + e.message;
+    });
+}
+
+function desenhar() {
+  const ign = $("ign").value, mov = $("mov").checked;
+  const l = todos.filter(r => (ign === "todas" || r.ign === ign) && (!mov || r.vel > 0));
+  const vmax = l.reduce((m, r) => Math.max(m, r.vel), 0);
+  $("resumo").textContent = l.length
+    ? l.length + " posições · velocidade máxima " + vmax + " km/h · última: " + fmt.format(new Date(l[l.length - 1].t))
+    : "Nenhuma posição neste período.";
+
+  $("tb").innerHTML = l.slice(-500).reverse().map(r =>
+    "<tr><td>" + fmt.format(new Date(r.t)) + "</td><td>" + r.vel + "</td>" +
+    '<td class="' + (r.ign === "Ligada" ? "on" : "off") + '">' + esc(r.ign) + "</td>" +
+    "<td>" + esc(r.dist) + "</td><td>" + esc(r.end) + "</td>" +
+    '<td><a target="_blank" href="https://www.google.com/maps?q=' + r.lat + "," + r.lng + '">mapa</a></td></tr>'
+  ).join("");
+  $("nota").textContent = l.length > 500 ? "Tabela com as 500 posições mais recentes de " + l.length + "." : "";
+  desenharMapa(l);
+}
+
+function desenharMapa(l) {
+  if (typeof L === "undefined") { $("mapa").style.display = "none"; return; }
+  if (!mapa) {
+    mapa = L.map("mapa").setView([-5.2, -39], 7);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      {maxZoom: 19, attribution: "© OpenStreetMap"}).addTo(mapa);
+    camada = L.layerGroup().addTo(mapa);
+  }
+  camada.clearLayers();
+  if (!l.length) return;
+  const pts = l.map(r => [r.lat, r.lng]);
+  L.polyline(pts, {color: "#0969da", weight: 3}).addTo(camada);
+  if (l.length <= 1500) {
+    l.forEach(r => L.circleMarker([r.lat, r.lng], {radius: 3, color: "#0969da"})
+      .bindPopup(fmt.format(new Date(r.t)) + "<br>" + r.vel + " km/h · " + esc(r.ign) + "<br>" + esc(r.dist))
+      .addTo(camada));
+  }
+  L.circleMarker(pts[0], {radius: 7, color: "#1a7f37", fillOpacity: 1}).bindPopup("Início").addTo(camada);
+  L.circleMarker(pts[pts.length - 1], {radius: 7, color: "#cf222e", fillOpacity: 1}).bindPopup("Última posição").addTo(camada);
+  mapa.fitBounds(pts, {padding: [20, 20]});
+}
+
+$("placa").textContent = PLACA;
+document.title = "Histórico " + PLACA;
+$("ign").addEventListener("change", desenhar);
+$("mov").addEventListener("change", desenhar);
+periodo(24);
+</script>
+</body>
+</html>
