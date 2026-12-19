@@ -60,11 +60,19 @@ a{color:var(--ac)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 // Cole aqui a URL do app da Web (termina em /exec), entre as aspas:
-const API = "COLE_AQUI_A_URL_DO_APP_DA_WEB";
+const API = "https://script.google.com/macros/s/AKfycbz1fSkRyHzVERGz8ObD9fF7k6nD7I2O98XfC_Jea-3sUkTw2GrMs6c2bCLghZoF-IAArg/exec";
 
 const params = new URLSearchParams(location.search);
 const PLACA = (params.get("placa") || "").toUpperCase().replace(/[^A-Z0-9-]/g, "");
-const CHAVE = params.get("k") || "";
+// A senha vem depois do # (ex.: ?placa=ABC-1D23#k=senha), que o navegador não envia
+// ao servidor. É guardada na aba e some da barra de endereço.
+const hash = new URLSearchParams(location.hash.slice(1));
+let CHAVE = hash.get("k") || params.get("k") || "";
+try {
+  if (CHAVE) sessionStorage.setItem("hk", CHAVE);
+  else CHAVE = sessionStorage.getItem("hk") || "";
+} catch (e) {}
+if (CHAVE) history.replaceState(null, "", location.pathname + "?placa=" + encodeURIComponent(PLACA));
 let todos = [], mapa = null, camada = null;
 const $ = id => document.getElementById(id);
 const fmt = new Intl.DateTimeFormat("pt-BR", {timeZone: "America/Fortaleza", day: "2-digit",
